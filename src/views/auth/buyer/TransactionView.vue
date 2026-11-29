@@ -226,7 +226,8 @@ export default {
      */
     data() {
         const queryStatus = this.$route.query.status ?? '';
-        const isKnownStatus = ['paid', 'pending_payment', 'waiting_seller', 'done'].includes(queryStatus);
+        const knownStatuses = ['paid', 'pending_payment', 'waiting_seller', 'done', 'expired'];
+        const isKnownStatus = knownStatuses.includes(queryStatus);
 
         return {
             APP_BACKEND_BASE_URL: import.meta.env.VITE_APP_BACKEND_BASE_URL,
@@ -253,6 +254,7 @@ export default {
                 pending_payment: 0,
                 waiting_seller: 0,
                 done: 0,
+                expired: 0,
             },
             pagination: {
                 current_page: 1,
@@ -279,6 +281,9 @@ export default {
                 { value: 'pending_payment', label: 'Belum Dibayar', count: this.counts.pending_payment },
                 { value: 'waiting_seller', label: 'Menunggu Penjual', count: this.counts.waiting_seller },
                 { value: 'done', label: 'Selesai', count: this.counts.done },
+                // `Semua` buyer hanya berisi transaksi dibayar, jadi checkout yang tidak dibayar
+                // hanya bisa ditemukan lagi lewat tab ini.
+                { value: 'expired', label: 'Kedaluwarsa', count: this.counts.expired },
             ];
         },
 

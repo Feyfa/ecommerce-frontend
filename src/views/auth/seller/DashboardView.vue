@@ -416,6 +416,12 @@ export default {
          * @returns {string} Teks status label yang telah diformat atau ditentukan.
          */
         statusLabel(transaction) {
+            // Invoice kedaluwarsa tetap membawa status approved_seller dari checkout, jadi harus
+            // dicek sebelum aturan "Perlu Diproses".
+            if (transaction.invoice_status == 'expired') {
+                return 'Kedaluwarsa';
+            }
+
             if (transaction.invoice_status == 'pending') return 'Belum Dibayar';
 
             if (transaction.status == 'approved_seller') return 'Perlu Diproses';
@@ -433,6 +439,10 @@ export default {
          * @returns {string} Teks class status yang telah diformat atau ditentukan.
          */
         statusClass(transaction) {
+            if (transaction.invoice_status == 'expired') {
+                return 'bg-neutral-100 text-neutral-700';
+            }
+
             if (transaction.invoice_status == 'pending') return 'bg-amber-50 text-amber-700';
 
             if (transaction.status == 'approved_seller') return 'bg-violet-50 text-violet-700';

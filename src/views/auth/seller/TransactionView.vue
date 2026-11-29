@@ -170,6 +170,7 @@ export default {
                 pending_payment: 0,
                 waiting_seller: 0,
                 done: 0,
+                expired: 0,
             },
             pagination: {
                 current_page: 1,
@@ -198,6 +199,7 @@ export default {
                 { value: 'pending_payment', label: 'Belum Dibayar', count: this.counts.pending_payment },
                 { value: 'waiting_seller', label: 'Perlu Persetujuan', count: this.counts.waiting_seller },
                 { value: 'done', label: 'Selesai', count: this.counts.done },
+                { value: 'expired', label: 'Kedaluwarsa', count: this.counts.expired },
             ];
         },
 
