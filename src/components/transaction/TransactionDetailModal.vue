@@ -343,6 +343,12 @@ export default {
          * @returns {string} Teks key status yang telah diformat atau ditentukan.
          */
         statusKey() {
+            // Invoice kedaluwarsa tetap membawa transaction_status approved_seller dari checkout,
+            // jadi harus dikenali dari status invoice sebelum aturan lain.
+            if (this.item.invoice_status == 'expired') {
+                return 'expired';
+            }
+
             if (this.item.invoice_status == 'pending') return 'pending_payment';
             if (this.item.invoice_status == 'done' && this.item.transaction_status == 'approved_seller')
                 return 'waiting_seller';
@@ -372,6 +378,11 @@ export default {
                     label: 'Selesai',
                     class: 'border-emerald-200 bg-emerald-50 text-emerald-700',
                     icon: 'fa-solid fa-circle-check',
+                },
+                expired: {
+                    label: 'Kedaluwarsa',
+                    class: 'border-neutral-300 bg-neutral-100 text-neutral-700',
+                    icon: 'fa-solid fa-calendar-xmark',
                 },
                 unknown: {
                     label: 'Status Tidak Dikenal',

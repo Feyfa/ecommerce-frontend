@@ -97,6 +97,9 @@ This order prioritizes operational seller work before analytics. Recent transact
 - Top summary cards are wrapped in one `Ringkasan Toko` container so they match the other dashboard sections.
 - Summary icon badges use a square violet badge with a subtle border.
 - `Transaksi Terbaru` shows an empty state when no transaction exists.
+- `Transaksi Terbaru` labels rows in this order: an expired invoice is `Kedaluwarsa`, a pending invoice is
+  `Belum Dibayar`, `approved_seller` is `Perlu Diproses`, and `done` is `Selesai`. An expired invoice keeps
+  `approved_seller` from checkout, so it is checked first; before TOK-89 it appeared as `Perlu Diproses`.
 - `Performance Penjualan` renders a lightweight SVG line chart when revenue data exists.
 - When there is no performance data, the chart area shows an empty state.
 - `Ringkasan Produk` is rendered as mini stat cards, not a list, because the values are short.
