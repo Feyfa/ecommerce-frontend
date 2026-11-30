@@ -97,6 +97,9 @@ Buyer status filters:
 - `Belum Dibayar`: pending invoices. A multi-store invoice uses one card per invoice, while a single-store invoice keeps the regular transaction card.
 - `Menunggu Penjual`: paid transactions waiting for seller approval.
 - `Selesai`: completed transactions.
+- `Kedaluwarsa`: invoices the backend expired after their payment deadline. One card per seller transaction,
+  with pagination, like paid history. `Semua` only shows paid transactions, so this tab is the only place a buyer
+  can find an unpaid checkout again. The `status=expired` route query opens it.
 
 Important buyer behavior:
 
@@ -126,6 +129,7 @@ Seller status filters:
 - `Belum Dibayar`: buyer has not paid the invoice yet.
 - `Perlu Persetujuan`: buyer has paid and the seller must approve the transaction.
 - `Selesai`: completed seller transaction rows.
+- `Kedaluwarsa`: rows whose invoice expired unpaid. Their stock has already been returned by the backend.
 
 Important seller behavior:
 
@@ -155,9 +159,12 @@ Display rules:
   settles into a static ring, because the highlight persists until a filter changes and a continuous animation
   would distract while the card is being read. The pulse is suppressed under `prefers-reduced-motion`.
 
-Status mapping in the card:
+Status mapping in the card and the detail modal:
 
 ```text
+invoice_status = expired
+  -> expired ("Kedaluwarsa", checked first)
+
 invoice_status = pending
   -> pending_payment
 
@@ -167,6 +174,10 @@ invoice_status = done and transaction_status = approved_seller
 invoice_status = done and transaction_status = done
   -> done
 ```
+
+An expired invoice keeps `transaction_status = approved_seller` from checkout, so `expired` is checked before the
+other rules. Expired cards show the product summary instead of the payment card, and neither the card nor the modal
+shows `Copy VA` or the seller approval button.
 
 Payment logos are currently resolved from `/img/bca.png` when `payment_name` contains `bca`.
 
