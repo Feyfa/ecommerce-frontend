@@ -42,6 +42,9 @@ Current supported actions:
 - `src/components/PaginationView.vue`
   Shared pagination component used by transaction pages.
 
+- `src/utils/visibilityPolling.js`
+  Shared polling helper used by the buyer and seller auto-refresh (TOK-91).
+
 - `src/store.js`
   Vuex actions for transaction list loading and seller transaction approval.
 
@@ -109,7 +112,7 @@ Important buyer behavior:
 - Since TOK-90 the Test Mode payment page (`BayarView.vue`) only asks Xendit to simulate the payment and
   shows `Pembayaran Diproses`. The invoice moves from `Belum Dibayar` to `Menunggu Penjual` after the backend
   receives Xendit's FVA paid webhook (or its safety-net check), the same way as a real bank payment. The
-  transaction page shows the new status after it reloads its data.
+  transaction page picks up the new status through auto-refresh (see [Auto-refresh](#auto-refresh)).
 - After a successful checkout the page receives `status=pending_payment` and `invoice=<id>` as route query,
   highlights the loaded invoice card, scrolls it into view, and then clears the query so refresh and back
   navigation do not highlight anything again. A checkout covering several sellers still produces one pending
@@ -141,6 +144,47 @@ Important seller behavior:
 - Seller cards show `Total Pendapatan`, based on product price only.
 - The detail modal shows `Setujui Transaksi` when the transaction is paid and waiting for seller approval.
 - Seller approval dispatches `approvedTransaction`.
+
+## Auto-refresh
+
+Since TOK-91 the buyer and seller transaction pages reload the active list every 15 seconds while the browser tab
+is visible. Payments confirmed by Xendit's webhook or the backend safety net therefore appear without a manual
+reload.
+
+Shared polling behavior:
+
+- One round repeats the same `GET /transaction` request as the visible list: status filter, page, search term,
+  date range, and sort order. That is 4 requests per minute, under the API limit of 60 per minute per user.
+- The response carries `counts`, so the filter badges and the buyer `Menunggu Pembayaran` notice update together
+  with the list.
+- The next round is scheduled only after the previous one finishes. A hidden tab sends no requests; when it
+  becomes visible again, the page reloads once immediately. Polling stops when the user leaves the page.
+- Rounds are silent: no spinner, no skeleton, and no error notification. A failed round is retried on the next
+  one.
+- A round is skipped while the list is already loading or a typed search term is still waiting for its
+  debounce, so it never overwrites what the user is typing.
+- A user action that starts while a round is in flight wins; the older polling response is discarded.
+- An open detail modal stays open and keeps the snapshot it was opened with.
+- When the active page becomes empty because its transactions changed status, the page moves back to the last
+  page that still has rows.
+
+Buyer only:
+
+- The `invoice` highlight from checkout is kept during polling and the page does not scroll again.
+- On `Belum Dibayar`, the page compares `counts` with the previous response for the same search term and date
+  range:
+  - `paid` went up: notification `Pembayaran Diterima`. `paid` covers `Menunggu Penjual` and `Selesai`, so a
+    seller approving within the same 15 seconds is still detected;
+  - `expired` went up: notification `Tagihan Kedaluwarsa`;
+  - both can appear in the same round.
+- When `Belum Dibayar` becomes empty, the page switches to `Semua` after a payment, or to `Kedaluwarsa` when
+  the invoices only expired. The switch uses the normal filter change, so the checkout highlight is cleared.
+- When other invoices remain, the list only gets shorter and the notification still appears.
+- On other buyer tabs, the notice and the filter badges update without a notification.
+
+Seller only:
+
+- Polling never resets the approval state, and a round is skipped while an approval request is being sent.
 
 ## Transaction Card
 
