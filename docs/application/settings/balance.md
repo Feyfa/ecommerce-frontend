@@ -38,6 +38,10 @@ The history card shows:
 - withdrawal amount in red with a `- Rp` prefix;
 - `Pengembalian Saldo` (`withdrawal_refund`) amount in green with a `+ Rp`
   prefix;
+- `Pengembalian Pembayaran` (`payment_refund`, TOK-90) amount in green with a
+  `+ Rp` prefix. The backend writes it when Xendit confirms a VA payment only
+  after the invoice expired; the amount is in the buyer's refund balance and can
+  be withdrawn;
 - transaction description and related invoice/reference text.
 
 Withdrawal status:

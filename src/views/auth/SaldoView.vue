@@ -312,6 +312,11 @@ import moment from 'moment';
 import { ElNotification } from 'element-plus';
 import Modal from '@/components/partials/ModalView.vue';
 
+// Jenis riwayat yang menambah saldo: pemasukan penjualan, pengembalian penarikan gagal, dan
+// pembayaran VA yang baru terkonfirmasi setelah invoice kedaluwarsa (TOK-90). Satu daftar dipakai
+// untuk warna dan tanda agar keduanya tidak pernah berbeda.
+const INCOMING_HISTORY_TYPES = ['incoming', 'withdrawal_refund', 'payment_refund'];
+
 // Tampilan status penarikan dari field `withdrawal_status` backend (TOK-88). Penarikan lama dan
 // baris selain penarikan bernilai null, jadi tidak diberi label karena statusnya tidak tercatat.
 const WITHDRAWAL_STATUS_VIEWS = {
@@ -835,15 +840,15 @@ export default {
          */
         getColorMoney(type = '') {
             // Jenis yang belum dikenal tetap tampil tanpa isyarat arus masuk atau keluar.
-            switch (type) {
-                case 'withdrawal':
-                    return 'text-red-700';
-                case 'incoming':
-                case 'withdrawal_refund':
-                    return 'text-green-700';
-                default:
-                    return 'text-neutral-700';
+            if (INCOMING_HISTORY_TYPES.includes(type)) {
+                return 'text-green-700';
             }
+
+            if (type === 'withdrawal') {
+                return 'text-red-700';
+            }
+
+            return 'text-neutral-700';
         },
 
         /**
@@ -865,10 +870,10 @@ export default {
             // --- step 1 - format nominal rupiah - end ---
 
             // --- step 2 - tentukan tanda mutasi - start ---
-            // Pengembalian saldo dari penarikan yang gagal adalah dana masuk.
+            // Pengembalian penarikan gagal dan pembayaran terlambat adalah dana masuk.
             let prefix = '';
 
-            if (item.type === 'incoming' || item.type === 'withdrawal_refund') {
+            if (INCOMING_HISTORY_TYPES.includes(item.type)) {
                 prefix = '+ ';
             } else if (item.type === 'withdrawal') {
                 prefix = '- ';
