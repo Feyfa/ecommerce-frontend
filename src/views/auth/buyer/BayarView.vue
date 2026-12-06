@@ -251,11 +251,14 @@ export default {
                 .then(() => {
                     this.isChargeVirtualAccount = false;
                     this.clearFormSimulateVirtualAccount();
-                    ElNotification({
-                        type: 'success',
-                        title: 'Success',
-                        message: `Nomor Virtual ${paymentVirtualAccount} Berhasil Dibayar`,
-                    });
+
+                    // Sejak TOK-90 backend tidak lagi menandai invoice dibayar di request ini.
+                    // Statusnya berubah setelah webhook Xendit tiba, sama seperti pembayaran bank.
+                    const message =
+                        `Pembayaran VA ${paymentVirtualAccount} sedang diproses. ` +
+                        'Status transaksi berubah setelah dikonfirmasi Xendit.';
+
+                    ElNotification({ type: 'success', title: 'Pembayaran Diproses', message });
                 })
                 .catch((error) => {
                     console.error(error);

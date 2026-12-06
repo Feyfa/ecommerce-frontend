@@ -106,6 +106,10 @@ Important buyer behavior:
 - Pending invoices are intentionally not mixed into the paid history list by default.
 - When pending payments exist and the buyer is not already on `Belum Dibayar`, the page shows a `Menunggu Pembayaran` notice.
 - Clicking the notice switches the page to `pending_payment`.
+- Since TOK-90 the Test Mode payment page (`BayarView.vue`) only asks Xendit to simulate the payment and
+  shows `Pembayaran Diproses`. The invoice moves from `Belum Dibayar` to `Menunggu Penjual` after the backend
+  receives Xendit's FVA paid webhook (or its safety-net check), the same way as a real bank payment. The
+  transaction page shows the new status after it reloads its data.
 - After a successful checkout the page receives `status=pending_payment` and `invoice=<id>` as route query,
   highlights the loaded invoice card, scrolls it into view, and then clears the query so refresh and back
   navigation do not highlight anything again. A checkout covering several sellers still produces one pending

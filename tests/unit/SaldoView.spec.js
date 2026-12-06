@@ -26,6 +26,12 @@ describe('Tampilan nominal riwayat saldo', () => {
             amount: '+ Rp125.000',
             color: 'text-green-700',
         },
+        {
+            name: 'pengembalian pembayaran setelah invoice kedaluwarsa',
+            row: { type: 'payment_refund', price: HISTORY_PRICE },
+            amount: '+ Rp125.000',
+            color: 'text-green-700',
+        },
 
         // Jenis mutasi lama dan tipe null tanpa arah saldo yang dikenali.
         {
