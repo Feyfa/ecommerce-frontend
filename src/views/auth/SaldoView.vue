@@ -311,6 +311,7 @@
 import moment from 'moment';
 import { ElNotification } from 'element-plus';
 import Modal from '@/components/partials/ModalView.vue';
+import { createVisibilityPoller } from '@/utils/visibilityPolling';
 
 // Jenis riwayat yang menambah saldo: pemasukan penjualan, pengembalian penarikan gagal, dan
 // pembayaran VA yang baru terkonfirmasi setelah invoice kedaluwarsa (TOK-90). Satu daftar dipakai
@@ -389,6 +390,11 @@ export default {
             saldoIncome: 0,
             saldoRefund: 0,
             saldoHistory: [],
+
+            // Versi request menandai respons polling yang usang karena user memuat ulang data.
+            saldoRequestVersion: 0,
+            saldoHistoryRequestVersion: 0,
+            saldoPoller: null,
 
             withdrawMaximum: 1000000,
             wihtdrawPrice: 1,
@@ -474,14 +480,33 @@ export default {
     },
 
     /**
-     * Menginisialisasi behavior komponen yang bergantung pada browser setelah mounted untuk halaman saldo.
+     * Memuat saldo dan riwayat awal, lalu memulai polling yang memperbarui keduanya selama tab
+     * terlihat.
      *
      * @returns {void} Function menerapkan efeknya melalui state komponen atau aplikasi.
      */
     mounted() {
+        // --- step 1 - muat saldo dan riwayat awal - start ---
         this.isFetchSaldoHistory = true;
         this.getSaldo();
         this.getSaldoHistory();
+        // --- step 1 - muat saldo dan riwayat awal - end ---
+
+        // --- step 2 - mulai polling saldo - start ---
+        // Status penarikan berubah asinkron lewat webhook atau cron Xendit (TOK-90), jadi halaman
+        // memuat ulang data sendiri tanpa menunggu user me-refresh.
+        this.saldoPoller = createVisibilityPoller({ onTick: () => this.pollSaldo() });
+        this.saldoPoller.start();
+        // --- step 2 - mulai polling saldo - end ---
+    },
+
+    /**
+     * Menghentikan polling saldo saat user meninggalkan halaman.
+     *
+     * @returns {void} Function menerapkan efeknya melalui state komponen.
+     */
+    beforeUnmount() {
+        this.saldoPoller?.stop();
     },
 
     methods: {
@@ -593,7 +618,9 @@ export default {
          * @returns {void} Function menerapkan efeknya melalui state komponen.
          */
         reloadSaldoHistory() {
-            // Daftar dikosongkan agar ID lama tidak mengecualikan baris yang berubah.
+            // Daftar dikosongkan agar ID lama tidak mengecualikan baris yang berubah. Versi
+            // dinaikkan agar respons polling rentang tanggal lama tidak digabung ke daftar baru.
+            this.saldoHistoryRequestVersion++;
             this.isFetchSaldoHistory = true;
             this.saldoHistory = [];
             this.getSaldoHistory();
@@ -884,19 +911,21 @@ export default {
         },
 
         /**
-         * Mengambil saldo untuk halaman saldo, dengan mendelegasikan pekerjaan backend atau shared state melalui Vuex store.
+         * Mengambil ringkasan saldo lewat Vuex store dengan spinner dan notifikasi error.
+         *
+         * Versi request dinaikkan agar respons polling yang dikirim sebelum request ini tidak
+         * menimpa saldo terbaru, misalnya setelah tarik saldo.
          *
          * @returns {void} Function menerapkan efeknya melalui state komponen atau aplikasi.
          */
         getSaldo() {
+            this.saldoRequestVersion++;
             this.isFetchSaldo = true;
             this.$store
                 .dispatch('getSaldo')
                 .then((response) => {
                     this.isFetchSaldo = false;
-                    this.saldoTotal = response?.saldoTotal ?? 0;
-                    this.saldoIncome = response?.saldoIncome ?? 0;
-                    this.saldoRefund = response?.saldoRefund ?? 0;
+                    this.applySaldoSummary(response);
                 })
                 .catch((error) => {
                     this.isFetchSaldo = false;
@@ -906,7 +935,10 @@ export default {
         },
 
         /**
-         * Mengambil saldo history untuk halaman saldo, dengan mendelegasikan pekerjaan backend atau shared state melalui Vuex store.
+         * Mengambil halaman riwayat saldo berikutnya lewat Vuex store lalu menambahkannya di bawah.
+         *
+         * ID yang sudah tampil dikirim agar backend melewatinya. Dipakai untuk muat awal, ganti
+         * rentang tanggal, dan infinite scroll.
          *
          * @returns {void} Function menerapkan efeknya melalui state komponen atau aplikasi.
          */
@@ -929,7 +961,12 @@ export default {
 
                     this.completeSaldoHistory = response.saldoHistory.length == 0;
 
-                    this.saldoHistory = [...this.saldoHistory, ...response.saldoHistory];
+                    // Polling bisa sudah menambahkan baris baru yang ikut terbawa di halaman ini,
+                    // jadi baris yang sudah tampil dilewati agar tidak muncul dua kali.
+                    const shownIds = new Set(this.saldoHistory.map((saldo) => saldo.id));
+                    const nextRows = response.saldoHistory.filter((row) => !shownIds.has(row.id));
+
+                    this.saldoHistory = [...this.saldoHistory, ...nextRows];
 
                     // this.saldoHistory = response.saldoHistory;
                 })
@@ -941,6 +978,124 @@ export default {
                     ElNotification({ type: 'error', title: 'Error', message: message });
                 });
         },
+
+        /**
+         * Menyalin ringkasan saldo dari response API ke state halaman.
+         *
+         * @param {{saldoTotal?: number, saldoIncome?: number, saldoRefund?: number}} [response]
+         *     Response `GET /saldo`.
+         *
+         * @returns {void} Function menerapkan efeknya melalui state komponen.
+         */
+        applySaldoSummary(response) {
+            // Nilai yang tidak dikirim dianggap nol agar format rupiah tidak gagal.
+            this.saldoTotal = response?.saldoTotal ?? 0;
+            this.saldoIncome = response?.saldoIncome ?? 0;
+            this.saldoRefund = response?.saldoRefund ?? 0;
+        },
+
+        /* ========== AUTO-REFRESH START ========== */
+
+        /**
+         * Memuat ulang ringkasan saldo dan riwayat terbaru secara diam-diam pada setiap putaran
+         * polling (TOK-91).
+         *
+         * Putaran dilewati saat halaman sedang memuat data atau memproses tarik saldo, agar polling
+         * tidak bertabrakan dengan aksi user. Polling tidak menampilkan spinner maupun notifikasi
+         * error; kegagalan dicoba lagi pada putaran berikutnya.
+         *
+         * @returns {Promise<void>} Selesai setelah kedua request selesai atau putaran dilewati.
+         */
+        async pollSaldo() {
+            const isBusy =
+                this.isFetchSaldo ||
+                this.isFetchSaldoHistory ||
+                this.saldoHistoryContainerLoading ||
+                this.isProcessWithdraw;
+
+            if (isBusy) {
+                return;
+            }
+
+            await Promise.all([this.pollSaldoSummary(), this.pollSaldoHistory()]);
+        },
+
+        /**
+         * Mengambil ringkasan saldo untuk polling tanpa spinner dan tanpa notifikasi error.
+         *
+         * @returns {Promise<void>} Selesai setelah ringkasan diterapkan atau dibuang karena usang.
+         *
+         * @throws {Error} Ketika request gagal; poller mengabaikannya dan mencoba lagi nanti.
+         */
+        async pollSaldoSummary() {
+            const requestVersion = this.saldoRequestVersion;
+            const response = await this.$store.dispatch('getSaldo');
+
+            // User sudah memuat saldo lagi selama request ini berjalan, jadi hasilnya lebih baru.
+            if (requestVersion !== this.saldoRequestVersion) {
+                return;
+            }
+
+            this.applySaldoSummary(response);
+        },
+
+        /**
+         * Mengambil riwayat terbaru untuk polling lalu menggabungkannya ke daftar yang tampil.
+         *
+         * @returns {Promise<void>} Selesai setelah riwayat digabung atau dibuang karena usang.
+         *
+         * @throws {Error} Ketika request gagal; poller mengabaikannya dan mencoba lagi nanti.
+         */
+        async pollSaldoHistory() {
+            // --- step 1 - ambil riwayat terbaru pada rentang aktif - start ---
+            // Tanpa ID yang dikecualikan, backend mengirim baris terbaru pada rentang aktif.
+            const requestVersion = this.saldoHistoryRequestVersion;
+            const response = await this.$store.dispatch('getSaldoHistory', {
+                startDate: this.startDate,
+                endDate: this.endDate,
+                saldo_history_current_ids: JSON.stringify([]),
+            });
+            // --- step 1 - ambil riwayat terbaru pada rentang aktif - end ---
+
+            // --- step 2 - gabungkan riwayat yang masih berlaku - start ---
+            // Rentang tanggal sudah diganti, jadi respons ini tidak cocok dengan daftar baru.
+            if (requestVersion !== this.saldoHistoryRequestVersion) {
+                return;
+            }
+
+            const latestRows = response?.saldoHistory ?? [];
+
+            this.saldoHistory = this.mergeSaldoHistory(this.saldoHistory, latestRows);
+            // --- step 2 - gabungkan riwayat yang masih berlaku - end ---
+        },
+
+        /**
+         * Menggabungkan riwayat terbaru dari polling ke daftar riwayat yang sedang tampil.
+         *
+         * Baris yang sudah tampil diganti di tempat agar perubahan status penarikan terlihat tanpa
+         * menggeser daftar. Baris yang belum tampil adalah mutasi baru, misalnya pengembalian saldo
+         * setelah penarikan gagal, sehingga diletakkan di atas dengan urutan dari backend.
+         *
+         * @param {Array<{id: string}>} shownRows Riwayat yang sedang tampil, termasuk hasil scroll.
+         * @param {Array<{id: string}>} latestRows Riwayat terbaru dari backend, terbaru lebih dulu.
+         *
+         * @returns {Array<{id: string}>} Daftar riwayat baru tanpa duplikat ID.
+         */
+        mergeSaldoHistory(shownRows, latestRows) {
+            // --- step 1 - perbarui baris yang sudah tampil - start ---
+            const latestById = new Map(latestRows.map((row) => [row.id, row]));
+            const updatedRows = shownRows.map((row) => latestById.get(row.id) ?? row);
+            // --- step 1 - perbarui baris yang sudah tampil - end ---
+
+            // --- step 2 - ambil mutasi baru - start ---
+            const shownIds = new Set(shownRows.map((row) => row.id));
+            const newRows = latestRows.filter((row) => !shownIds.has(row.id));
+            // --- step 2 - ambil mutasi baru - end ---
+
+            return [...newRows, ...updatedRows];
+        },
+
+        /* ========== AUTO-REFRESH END ========== */
     },
 };
 </script>

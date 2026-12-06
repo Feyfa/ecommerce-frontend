@@ -205,6 +205,25 @@ import { ElNotification } from 'element-plus';
 import PaginationView from '@/components/PaginationView.vue';
 import TransactionCard from '@/components/transaction/TransactionCard.vue';
 import TransactionDetailModal from '@/components/transaction/TransactionDetailModal.vue';
+import { createVisibilityPoller } from '@/utils/visibilityPolling';
+
+// Batas `per_page` backend. Tab Belum Dibayar tidak memakai pagination karena backend mengirim
+// semua invoice pending sekaligus, jadi nilai ini hanya memakai batas terbesar yang diterima.
+const PENDING_PAYMENT_PER_PAGE = 20;
+
+// Toast saat tagihan di tab Belum Dibayar berubah status karena webhook atau cron Xendit.
+const PENDING_PAYMENT_NOTIFICATIONS = {
+    paid: {
+        type: 'success',
+        title: 'Pembayaran Diterima',
+        message: 'Transaksi yang sudah dibayar sekarang ada di tab Semua.',
+    },
+    expired: {
+        type: 'warning',
+        title: 'Tagihan Kedaluwarsa',
+        message: 'Tagihan yang melewati batas bayar sekarang ada di tab Kedaluwarsa.',
+    },
+};
 
 export default {
     components: {
@@ -246,6 +265,12 @@ export default {
             dateRange: [],
             searchTimeout: null,
             transactionRequestVersion: 0,
+            transactionPoller: null,
+
+            // `counts` backend ikut terfilter pencarian dan tanggal, jadi selisih antar respons
+            // hanya berarti perubahan status kalau kunci keduanya sama.
+            countsQueryKey: '',
+
             page: 1,
             perPage: 5,
             counts: {
@@ -316,51 +341,74 @@ export default {
     },
 
     /**
-     * Menginisialisasi behavior komponen yang bergantung pada browser setelah mounted untuk halaman transaksi.
+     * Memuat daftar transaksi awal, lalu memulai polling yang memperbaruinya selama tab terlihat.
      *
      * @returns {void} Function menerapkan efeknya melalui state komponen atau aplikasi.
      */
     mounted() {
+        // --- step 1 - muat daftar transaksi awal - start ---
         this.show.loading = true;
         this.getTransactions(true);
+        // --- step 1 - muat daftar transaksi awal - end ---
+
+        // --- step 2 - mulai polling transaksi - start ---
+        // Pembayaran VA dikonfirmasi asinkron lewat webhook atau cron Xendit (TOK-90), jadi
+        // status, angka filter, dan banner diperbarui tanpa menunggu buyer me-refresh.
+        this.transactionPoller = createVisibilityPoller({ onTick: () => this.pollTransactions() });
+        this.transactionPoller.start();
+        // --- step 2 - mulai polling transaksi - end ---
+    },
+
+    /**
+     * Menghentikan polling transaksi saat buyer meninggalkan halaman.
+     *
+     * @returns {void} Function menerapkan efeknya melalui state komponen.
+     */
+    beforeUnmount() {
+        this.transactionPoller?.stop();
     },
 
     methods: {
         /**
-         * Mengambil transaksi untuk halaman transaksi, dengan mendelegasikan pekerjaan backend atau shared state melalui Vuex store.
+         * Mengambil daftar transaksi buyer lewat Vuex store untuk filter yang sedang aktif.
          *
-         * @param {*} [isInitialLoad] Nilai is initial load yang diproses oleh function.
+         * Hanya respons dari request terakhir yang diterapkan, sehingga respons filter atau polling
+         * lama yang datang terlambat tidak menimpa daftar yang sedang dipilih buyer.
+         *
+         * @param {boolean} [isInitialLoad] True saat halaman pertama kali dibuka, agar spinner
+         *     halaman penuh dipakai dan query highlight dari checkout diproses.
          *
          * @returns {void} Function menerapkan efeknya melalui state komponen atau aplikasi.
          */
         getTransactions(isInitialLoad = false) {
             const requestVersion = ++this.transactionRequestVersion;
+            const query = this.buildTransactionQuery();
 
-            if (isInitialLoad) this.show.loading = true;
-            else this.show.listLoading = true;
+            if (isInitialLoad) {
+                this.show.loading = true;
+            } else {
+                this.show.listLoading = true;
+            }
 
             this.$store
-                .dispatch('getTransactions', {
-                    user_type: 'buyer',
-                    status_filter: this.selectedFilter,
-                    search: this.searchKeyword,
-                    sort: this.sortOrder,
-                    page: this.page,
-                    per_page: this.selectedFilter == 'pending_payment' ? 20 : this.perPage,
-                    date_from: this.dateRange?.[0] ?? '',
-                    date_to: this.dateRange?.[1] ?? '',
-                })
+                .dispatch('getTransactions', query)
                 .then((response) => {
-                    if (requestVersion !== this.transactionRequestVersion) return;
+                    if (requestVersion !== this.transactionRequestVersion) {
+                        return;
+                    }
 
-                    this.setTransactionResponse(response);
+                    this.setTransactionResponse(response, this.buildCountsQueryKey(query));
                     this.show.loading = false;
                     this.show.listLoading = false;
 
-                    if (isInitialLoad) this.consumeCheckoutQuery();
+                    if (isInitialLoad) {
+                        this.consumeCheckoutQuery();
+                    }
                 })
                 .catch((error) => {
-                    if (requestVersion !== this.transactionRequestVersion) return;
+                    if (requestVersion !== this.transactionRequestVersion) {
+                        return;
+                    }
 
                     console.error(error);
                     this.show.loading = false;
@@ -369,15 +417,50 @@ export default {
         },
 
         /**
+         * Menyusun parameter `GET /transaction` dari filter, halaman, pencarian, dan tanggal aktif.
+         *
+         * @returns {object} Parameter yang dikirim lewat action Vuex `getTransactions`.
+         */
+        buildTransactionQuery() {
+            // Satu sumber parameter agar polling mengulang request yang sama dengan tampilan.
+            const isPendingTab = this.selectedFilter == 'pending_payment';
+
+            return {
+                user_type: 'buyer',
+                status_filter: this.selectedFilter,
+                search: this.searchKeyword,
+                sort: this.sortOrder,
+                page: this.page,
+                per_page: isPendingTab ? PENDING_PAYMENT_PER_PAGE : this.perPage,
+                date_from: this.dateRange?.[0] ?? '',
+                date_to: this.dateRange?.[1] ?? '',
+            };
+        },
+
+        /**
+         * Menyusun kunci filter yang memengaruhi `counts`, yaitu pencarian dan rentang tanggal.
+         *
+         * @param {{search: string, date_from: string, date_to: string}} query Parameter request.
+         *
+         * @returns {string} Kunci pembanding antar respons.
+         */
+        buildCountsQueryKey(query) {
+            // Status, halaman, dan urutan tidak memengaruhi `counts` backend.
+            return JSON.stringify([query.search, query.date_from, query.date_to]);
+        },
+
+        /**
          * Memperbarui response transaksi untuk halaman transaksi.
          *
-         * @param {*} response Response yang dikembalikan backend atau provider.
+         * @param {*} response Response `GET /transaction` berisi transactions, counts, dan pagination.
+         * @param {string} countsQueryKey Kunci pencarian dan tanggal dari request respons ini.
          *
          * @returns {void} Function menerapkan efeknya melalui state komponen atau aplikasi.
          */
-        setTransactionResponse(response) {
+        setTransactionResponse(response, countsQueryKey) {
             this.transactions = response.transactions ?? [];
             this.counts = response.counts ?? this.counts;
+            this.countsQueryKey = countsQueryKey;
             this.pagination = response.pagination ?? this.pagination;
         },
 
@@ -519,6 +602,8 @@ export default {
         searchTransactions() {
             clearTimeout(this.searchTimeout);
             this.searchTimeout = setTimeout(() => {
+                // Timer dikosongkan agar polling tahu tidak ada pencarian yang masih menunggu.
+                this.searchTimeout = null;
                 this.highlightedInvoiceId = '';
                 this.page = 1;
                 this.getTransactions();
@@ -573,6 +658,171 @@ export default {
             document.body.removeChild(textarea);
             return copied;
         },
+
+        /* ========== AUTO-REFRESH START ========== */
+
+        /**
+         * Memuat ulang daftar transaksi aktif secara diam-diam pada setiap putaran polling.
+         *
+         * Putaran dilewati saat daftar sedang dimuat atau pencarian masih menunggu debounce.
+         * Highlight invoice dan modal detail tidak disentuh. Di tab Belum Dibayar, selisih `counts`
+         * dipakai untuk memberi tahu buyer bahwa tagihannya dibayar atau kedaluwarsa.
+         *
+         * @param {boolean} [allowPageFallback] False pada request ulang setelah mundur halaman,
+         *     agar fallback hanya terjadi sekali per putaran.
+         *
+         * @returns {Promise<void>} Selesai setelah daftar diperbarui atau putaran dilewati.
+         *
+         * @throws {Error} Ketika request gagal; poller mengabaikannya dan mencoba lagi nanti.
+         */
+        async pollTransactions(allowPageFallback = true) {
+            // --- step 1 - lewati putaran saat buyer sedang beraksi - start ---
+            const isSearchPending = this.searchTimeout !== null;
+            const isBusy = this.show.loading || this.show.listLoading;
+
+            if (isBusy || isSearchPending) {
+                return;
+            }
+            // --- step 1 - lewati putaran saat buyer sedang beraksi - end ---
+
+            // --- step 2 - ambil ulang daftar aktif - start ---
+            // Request user yang dikirim selama polling berjalan menaikkan versi dan menang.
+            const requestVersion = ++this.transactionRequestVersion;
+            const query = this.buildTransactionQuery();
+            const response = await this.$store.dispatch('getTransactions', query);
+
+            if (requestVersion !== this.transactionRequestVersion) {
+                return;
+            }
+            // --- step 2 - ambil ulang daftar aktif - end ---
+
+            // --- step 3 - mundur ke halaman terakhir yang berisi - start ---
+            // Halaman aktif bisa kosong karena transaksinya pindah status sejak putaran sebelumnya.
+            const fallbackPage = this.resolvePollFallbackPage(response);
+
+            if (allowPageFallback && fallbackPage !== null) {
+                this.page = fallbackPage;
+                await this.pollTransactions(false);
+                return;
+            }
+            // --- step 3 - mundur ke halaman terakhir yang berisi - end ---
+
+            // --- step 4 - hitung perubahan tagihan Belum Dibayar - start ---
+            // Selisih dihitung sebelum `counts` lama ditimpa respons baru.
+            const countsQueryKey = this.buildCountsQueryKey(query);
+            const isSameCountsScope = countsQueryKey === this.countsQueryKey;
+            const isPendingTab = this.selectedFilter === 'pending_payment';
+            const pendingChange =
+                isPendingTab && isSameCountsScope
+                    ? this.resolvePendingPaymentChange(this.counts, response.counts)
+                    : null;
+            // --- step 4 - hitung perubahan tagihan Belum Dibayar - end ---
+
+            // --- step 5 - terapkan respons polling - start ---
+            // Toast dan pindah tab dijalankan setelah daftar baru tampil agar keduanya konsisten.
+            this.setTransactionResponse(response, countsQueryKey);
+            this.announcePendingPaymentChange(pendingChange);
+            // --- step 5 - terapkan respons polling - end ---
+        },
+
+        /**
+         * Menentukan halaman tujuan saat respons polling kosong karena halaman aktif sudah habis.
+         *
+         * @param {{transactions?: Array<object>, pagination?: {last_page?: number}}} response
+         *     Response `GET /transaction` hasil polling.
+         *
+         * @returns {number|null} Halaman terakhir yang berisi, atau null bila tidak perlu mundur.
+         */
+        resolvePollFallbackPage(response) {
+            // Laravel tetap menghitung `last_page` walaupun halaman yang diminta melewatinya.
+            const lastPage = response?.pagination?.last_page ?? 1;
+            const isEmptyPage = (response?.transactions ?? []).length === 0;
+
+            if (!isEmptyPage || this.page <= lastPage) {
+                return null;
+            }
+
+            return lastPage;
+        },
+
+        /**
+         * Membaca penyebab berkurangnya tagihan Belum Dibayar dari selisih `counts` dua respons.
+         *
+         * `paid` mencakup Menunggu Penjual dan Selesai, sehingga pembayaran tetap terdeteksi
+         * walaupun seller langsung menyetujui sebelum putaran berikutnya. Tab tujuan hanya diisi
+         * saat tagihan habis; pembayaran diprioritaskan karena tab Semua memuat hasilnya.
+         *
+         * @param {{pending_payment?: number, paid?: number, expired?: number}} previousCounts
+         *     `counts` yang sedang tampil sebelum respons polling.
+         * @param {{pending_payment?: number, paid?: number, expired?: number}} [nextCounts]
+         *     `counts` dari respons polling.
+         *
+         * @returns {{isPaid: boolean, isExpired: boolean, nextFilter: string|null}|null}
+         *     Perubahan yang perlu diumumkan, atau null bila tidak ada tagihan yang selesai.
+         */
+        resolvePendingPaymentChange(previousCounts, nextCounts) {
+            // --- step 1 - pastikan tagihan berkurang - start ---
+            const previousPending = previousCounts?.pending_payment ?? 0;
+            const nextPending = nextCounts?.pending_payment ?? 0;
+
+            if (nextPending >= previousPending) {
+                return null;
+            }
+            // --- step 1 - pastikan tagihan berkurang - end ---
+
+            // --- step 2 - kenali penyebabnya - start ---
+            // Tagihan yang hilang tanpa kenaikan dibayar atau kedaluwarsa tidak bisa dijelaskan.
+            const isPaid = (nextCounts?.paid ?? 0) > (previousCounts?.paid ?? 0);
+            const isExpired = (nextCounts?.expired ?? 0) > (previousCounts?.expired ?? 0);
+
+            if (!isPaid && !isExpired) {
+                return null;
+            }
+            // --- step 2 - kenali penyebabnya - end ---
+
+            // --- step 3 - pilih tab tujuan saat tagihan habis - start ---
+            let nextFilter = null;
+
+            if (nextPending === 0) {
+                nextFilter = isPaid ? 'paid' : 'expired';
+            }
+            // --- step 3 - pilih tab tujuan saat tagihan habis - end ---
+
+            return { isPaid, isExpired, nextFilter };
+        },
+
+        /**
+         * Menampilkan toast perubahan tagihan lalu pindah tab bila Belum Dibayar sudah kosong.
+         *
+         * @param {{isPaid: boolean, isExpired: boolean, nextFilter: string|null}|null} change
+         *     Hasil `resolvePendingPaymentChange`.
+         *
+         * @returns {void} Function menerapkan efeknya melalui notifikasi dan state filter.
+         */
+        announcePendingPaymentChange(change) {
+            if (!change) {
+                return;
+            }
+
+            // --- step 1 - tampilkan toast per penyebab - start ---
+            if (change.isPaid) {
+                ElNotification(PENDING_PAYMENT_NOTIFICATIONS.paid);
+            }
+
+            if (change.isExpired) {
+                ElNotification(PENDING_PAYMENT_NOTIFICATIONS.expired);
+            }
+            // --- step 1 - tampilkan toast per penyebab - end ---
+
+            // --- step 2 - pindah dari tab yang sudah kosong - start ---
+            // Pindah tab memakai alur filter biasa, sehingga highlight invoice ikut dihapus.
+            if (change.nextFilter) {
+                this.changeFilter(change.nextFilter);
+            }
+            // --- step 2 - pindah dari tab yang sudah kosong - end ---
+        },
+
+        /* ========== AUTO-REFRESH END ========== */
     },
 };
 </script>
