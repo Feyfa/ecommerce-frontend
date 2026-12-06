@@ -18,6 +18,9 @@ The balance settings page lets a user view active balance, review balance histor
 - `src/views/auth/settings/SettingsView.vue`
   Owns the shared settings shell and route placement.
 
+- `src/utils/visibilityPolling.js`
+  Shared polling helper used for the balance auto-refresh (TOK-91).
+
 ## Balance Summary
 
 The summary card shows:
@@ -126,12 +129,42 @@ balance is reloaded. The notification follows `saldoHistory.withdrawal_status`:
   `Penarikan Sebesar Rp{amount} Berhasil`.
 
 Xendit normally answers `PENDING`, so most new withdrawals show `Diproses`
-until the backend `withdrawal:check` sees the final status. The page does not
-poll; the label changes after the user reloads the history.
+until the backend receives Xendit's Disbursement webhook, or its
+`withdrawal:check` safety net sees the final status (TOK-90). The page then
+picks up the new label through auto-refresh.
 
 After an error, the page shows `response.data.message`, then reloads the
 balance and the history. When Xendit rejected the request, the reload shows the
 `Gagal` withdrawal and its `Pengembalian Saldo` row.
+
+## Auto-refresh
+
+Since TOK-91 the page reloads its data every 15 seconds while the browser tab is
+visible, so a withdrawal or payment confirmed by webhook appears without a manual
+reload.
+
+- Each round sends `GET /saldo` and `GET /saldo-history` (8 requests per minute,
+  under the API limit of 60 per minute per user). The interval and the
+  visibility handling live in `src/utils/visibilityPolling.js`.
+- The next round is scheduled only after the previous one finishes, so requests
+  never overlap.
+- Rounds are silent: no spinner and no error notification. A failed round is
+  retried on the next one.
+- A hidden tab sends no requests. When the tab becomes visible again, the page
+  reloads once immediately and then resumes the interval. Polling stops when the
+  user leaves the page.
+- A round is skipped while the balance or history is already loading, while
+  infinite scroll is loading the next page, or while a withdrawal is being sent.
+- The history request has no excluded ids, so the backend returns the newest 30
+  rows in the selected date range. Rows already on screen are replaced in place,
+  for example `Diproses` becoming `Berhasil`. Rows not on screen yet, such as
+  `Pengembalian Saldo` after a failed withdrawal, are added at the top in the
+  backend order. Rows loaded by infinite scroll stay as they are.
+- A response sent before the user changed the date range, or before the page
+  reloaded the balance after a withdrawal, is discarded.
+
+Limitation: only the newest 30 rows are refreshed. An older `processing`
+withdrawal below them changes its label after the user reloads the history.
 
 ## Store/API Usage
 

@@ -136,6 +136,7 @@ import { ElMessageBox, ElNotification } from 'element-plus';
 import PaginationView from '@/components/PaginationView.vue';
 import TransactionCard from '@/components/transaction/TransactionCard.vue';
 import TransactionDetailModal from '@/components/transaction/TransactionDetailModal.vue';
+import { createVisibilityPoller } from '@/utils/visibilityPolling';
 
 export default {
     components: {
@@ -163,6 +164,12 @@ export default {
             sortOrder: 'newest',
             dateRange: [],
             searchTimeout: null,
+
+            // Polling memakai versi request yang sama dengan aksi user agar respons lama dibuang.
+            transactionRequestVersion: 0,
+            isFetchingTransactions: false,
+            transactionPoller: null,
+
             page: 1,
             perPage: 5,
             counts: {
@@ -214,42 +221,86 @@ export default {
     },
 
     /**
-     * Menginisialisasi behavior komponen yang bergantung pada browser setelah mounted untuk halaman transaksi.
+     * Memuat daftar transaksi awal, lalu memulai polling yang memperbaruinya selama tab terlihat.
      *
      * @returns {void} Function menerapkan efeknya melalui state komponen atau aplikasi.
      */
     mounted() {
+        // --- step 1 - muat daftar transaksi awal - start ---
         this.show.loading = true;
         this.getTransactions();
+        // --- step 1 - muat daftar transaksi awal - end ---
+
+        // --- step 2 - mulai polling transaksi - start ---
+        // Pembayaran buyer dikonfirmasi asinkron lewat webhook atau cron Xendit (TOK-90), jadi
+        // status, angka filter, dan daftar diperbarui tanpa menunggu seller me-refresh.
+        this.transactionPoller = createVisibilityPoller({ onTick: () => this.pollTransactions() });
+        this.transactionPoller.start();
+        // --- step 2 - mulai polling transaksi - end ---
+    },
+
+    /**
+     * Menghentikan polling transaksi saat seller meninggalkan halaman.
+     *
+     * @returns {void} Function menerapkan efeknya melalui state komponen.
+     */
+    beforeUnmount() {
+        this.transactionPoller?.stop();
     },
 
     methods: {
         /**
-         * Mengambil transaksi untuk halaman transaksi, dengan mendelegasikan pekerjaan backend atau shared state melalui Vuex store.
+         * Mengambil daftar transaksi seller lewat Vuex store untuk filter yang sedang aktif.
+         *
+         * Hanya respons dari request terakhir yang diterapkan, sehingga respons polling atau filter
+         * lama yang datang terlambat tidak menimpa daftar yang sedang dipilih seller.
          *
          * @returns {void} Function menerapkan efeknya melalui state komponen atau aplikasi.
          */
         getTransactions() {
+            const requestVersion = ++this.transactionRequestVersion;
+
+            this.isFetchingTransactions = true;
             this.$store
-                .dispatch('getTransactions', {
-                    user_type: 'seller',
-                    status_filter: this.selectedFilter,
-                    search: this.searchKeyword,
-                    sort: this.sortOrder,
-                    page: this.page,
-                    per_page: this.perPage,
-                    date_from: this.dateRange?.[0] ?? '',
-                    date_to: this.dateRange?.[1] ?? '',
-                })
+                .dispatch('getTransactions', this.buildTransactionQuery())
                 .then((response) => {
+                    if (requestVersion !== this.transactionRequestVersion) {
+                        return;
+                    }
+
                     this.setTransactionResponse(response);
                     this.isSellerApprovedTransaction = {};
+                    this.isFetchingTransactions = false;
                     this.show.loading = false;
                 })
                 .catch((error) => {
+                    if (requestVersion !== this.transactionRequestVersion) {
+                        return;
+                    }
+
                     console.error(error);
+                    this.isFetchingTransactions = false;
                     this.show.loading = false;
                 });
+        },
+
+        /**
+         * Menyusun parameter `GET /transaction` dari filter, halaman, pencarian, dan tanggal aktif.
+         *
+         * @returns {object} Parameter yang dikirim lewat action Vuex `getTransactions`.
+         */
+        buildTransactionQuery() {
+            // Satu sumber parameter agar polling mengulang request yang sama dengan tampilan.
+            return {
+                user_type: 'seller',
+                status_filter: this.selectedFilter,
+                search: this.searchKeyword,
+                sort: this.sortOrder,
+                page: this.page,
+                per_page: this.perPage,
+                date_from: this.dateRange?.[0] ?? '',
+                date_to: this.dateRange?.[1] ?? '',
+            };
         },
 
         /**
@@ -333,6 +384,8 @@ export default {
         searchTransactions() {
             clearTimeout(this.searchTimeout);
             this.searchTimeout = setTimeout(() => {
+                // Timer dikosongkan agar polling tahu tidak ada pencarian yang masih menunggu.
+                this.searchTimeout = null;
                 this.page = 1;
                 this.getTransactions();
             }, 400);
@@ -436,6 +489,80 @@ export default {
                 },
             });
         },
+
+        /* ========== AUTO-REFRESH START ========== */
+
+        /**
+         * Memuat ulang daftar transaksi aktif secara diam-diam pada setiap putaran polling.
+         *
+         * Putaran dilewati saat daftar sedang dimuat, pencarian masih menunggu debounce, atau
+         * persetujuan sedang dikirim. Polling tidak me-reset state persetujuan dan tidak menyentuh
+         * modal detail, sehingga modal yang terbuka tetap terbuka.
+         *
+         * @param {boolean} [allowPageFallback] False pada request ulang setelah mundur halaman,
+         *     agar fallback hanya terjadi sekali per putaran.
+         *
+         * @returns {Promise<void>} Selesai setelah daftar diperbarui atau putaran dilewati.
+         *
+         * @throws {Error} Ketika request gagal; poller mengabaikannya dan mencoba lagi nanti.
+         */
+        async pollTransactions(allowPageFallback = true) {
+            // --- step 1 - lewati putaran saat seller sedang beraksi - start ---
+            const isApproving = Object.values(this.isSellerApprovedTransaction).some(Boolean);
+            const isSearchPending = this.searchTimeout !== null;
+            const isBusy = this.show.loading || this.isFetchingTransactions;
+
+            if (isBusy || isSearchPending || isApproving) {
+                return;
+            }
+            // --- step 1 - lewati putaran saat seller sedang beraksi - end ---
+
+            // --- step 2 - ambil ulang daftar aktif - start ---
+            // Request user yang dikirim selama polling berjalan menaikkan versi dan menang.
+            const requestVersion = ++this.transactionRequestVersion;
+            const query = this.buildTransactionQuery();
+            const response = await this.$store.dispatch('getTransactions', query);
+
+            if (requestVersion !== this.transactionRequestVersion) {
+                return;
+            }
+            // --- step 2 - ambil ulang daftar aktif - end ---
+
+            // --- step 3 - mundur ke halaman terakhir yang berisi - start ---
+            // Halaman aktif bisa kosong karena transaksinya pindah status sejak putaran sebelumnya.
+            const fallbackPage = this.resolvePollFallbackPage(response);
+
+            if (allowPageFallback && fallbackPage !== null) {
+                this.page = fallbackPage;
+                await this.pollTransactions(false);
+                return;
+            }
+            // --- step 3 - mundur ke halaman terakhir yang berisi - end ---
+
+            this.setTransactionResponse(response);
+        },
+
+        /**
+         * Menentukan halaman tujuan saat respons polling kosong karena halaman aktif sudah habis.
+         *
+         * @param {{transactions?: Array<object>, pagination?: {last_page?: number}}} response
+         *     Response `GET /transaction` hasil polling.
+         *
+         * @returns {number|null} Halaman terakhir yang berisi, atau null bila tidak perlu mundur.
+         */
+        resolvePollFallbackPage(response) {
+            // Laravel tetap menghitung `last_page` walaupun halaman yang diminta melewatinya.
+            const lastPage = response?.pagination?.last_page ?? 1;
+            const isEmptyPage = (response?.transactions ?? []).length === 0;
+
+            if (!isEmptyPage || this.page <= lastPage) {
+                return null;
+            }
+
+            return lastPage;
+        },
+
+        /* ========== AUTO-REFRESH END ========== */
     },
 };
 </script>
