@@ -51,6 +51,9 @@ alias path as inline code for a file owned by another repository.
 - [Settings](application/settings/README.md)
   Documents the shared buyer and seller settings UI, route structure, profile forms, address management, balance, bank accounts, security settings, remaining coming soon settings routes, and shared styling rules.
 
+- [App Updates After a Deploy](application/app-updates.md)
+  Documents the build ID, the `version.json` check, the new-version notification and navigation reload, and chunk load recovery.
+
 - [TOK-6 Product Images QA](qa/tok-6-product-images.md)
   Tracks the frontend manual QA status for product image selection, ordering, validation, and display.
 
@@ -71,6 +74,9 @@ alias path as inline code for a file owned by another repository.
 
 - [TOK-34 Seller Cursor Pagination QA](qa/tok-34-seller-cursor-pagination.md)
   Tracks Seller Product cursor requests, criteria resets, terminal behavior, and coordinated staging verification.
+
+- [TOK-94 App Update After Deploy QA](qa/tok-94-app-update-after-deploy.md)
+  Tracks automated and local-browser checks for the version check, the new-version notification, navigation reload, and chunk recovery.
 
 - [Commit Guidelines](development/commit-guidelines.md)
   Explains how to keep commits focused on one purpose and separate unrelated changes.
@@ -119,6 +125,7 @@ docs/
       security.md
       audit-log.md
     transaction.md
+    app-updates.md
 
   qa/
     tok-6-product-images.md
@@ -128,6 +135,7 @@ docs/
     tok-29-buyer-catalog-search.md
     tok-32-product-pagination.md
     tok-34-seller-cursor-pagination.md
+    tok-94-app-update-after-deploy.md
 
   development/
     commit-guidelines.md
