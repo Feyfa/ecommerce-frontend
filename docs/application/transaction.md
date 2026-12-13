@@ -241,7 +241,8 @@ The modal includes:
 - full product list;
 - shipping courier, estimation, and buyer address;
 - buyer note;
-- payment method, virtual account, and expiry date;
+- payment method and expiry date;
+- virtual account number and copy button, for a buyer's `pending` invoice only;
 - price summary;
 - seller approval action when applicable.
 
@@ -251,6 +252,10 @@ packages. Each package separates its shipping details from `Catatan untuk <nama 
 a shipping attribute. Every package uses one outer card with divider-separated product, shipping, and note areas.
 Regular buyer and seller transaction details use the same visual hierarchy in one `Detail Pesanan` card, and the seller
 sees the label `Catatan dari Pembeli`.
+
+The modal hides the virtual account number for `expired` and `done` invoices, the same rule as the transaction card
+(`showPaymentCard`). Xendit rejects an expired virtual account and a `done` invoice is already paid, so showing the
+number would only invite a payment attempt. The seller never sees the virtual account.
 
 The modal is intentionally used instead of expanding long details inline. This keeps the list scannable and leaves room for future transaction details to grow.
 

@@ -352,6 +352,15 @@
 import { ElMessageBox, ElNotification } from 'element-plus';
 import Modal from '@/components/partials/ModalView.vue';
 
+// Checkout hanya membuat invoice pending dan Virtual Account. Pembayaran baru terjadi setelah
+// buyer membayar VA dan backend menerimanya lewat webhook atau pengecekan terjadwal Xendit.
+// Pesan backend 'Pembayaran Berhasil' tidak dipakai karena bisa membuat buyer mengira pesanan
+// sudah lunas, padahal VA belum dibayar dan invoice masih pending.
+const CHECKOUT_CREATED_NOTIFICATION = {
+    title: 'Pesanan Dibuat',
+    message: 'Silakan bayar lewat Virtual Account sebelum batas waktu.',
+};
+
 export default {
     components: {
         Modal,
@@ -641,9 +650,14 @@ export default {
         },
 
         /**
-         * Menjalankan proses process checkout dan menyinkronkan state hasilnya untuk halaman checkout, dengan mendelegasikan pekerjaan backend atau shared state melalui Vuex store.
+         * Mengirim checkout ke backend lewat Vuex store dan menangani hasilnya.
          *
-         * @returns {void} Function menerapkan efeknya melalui state komponen atau aplikasi.
+         * Saat sukses, backend baru membuat invoice pending dan Virtual Account, jadi notifikasi
+         * memakai `CHECKOUT_CREATED_NOTIFICATION` (pesanan dibuat, menunggu pembayaran), bukan
+         * pesan backend. Setelah itu halaman pindah ke tab Belum Dibayar dengan highlight
+         * invoice. Response 409 dan 422 ditangani sesuai kode error dari backend.
+         *
+         * @returns {void} Efeknya lewat state komponen, notifikasi, dan router.
          */
         processCheckout() {
             // --- step 1 - validasi metode pembayaran sebelum memproses checkout - start ---
@@ -671,8 +685,8 @@ export default {
 
                     ElNotification({
                         type: 'success',
-                        title: 'Success',
-                        message: response.message,
+                        title: CHECKOUT_CREATED_NOTIFICATION.title,
+                        message: CHECKOUT_CREATED_NOTIFICATION.message,
                     });
 
                     // Identitas invoice dibawa sebagai query supaya halaman transaksi dapat langsung

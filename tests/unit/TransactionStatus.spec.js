@@ -1,3 +1,4 @@
+import { mount } from '@vue/test-utils';
 import { describe, expect, it } from 'vitest';
 import TransactionCard from '@/components/transaction/TransactionCard.vue';
 import TransactionDetailModal from '@/components/transaction/TransactionDetailModal.vue';
@@ -35,6 +36,25 @@ function readStatus(component, item, role) {
     return component.computed.status.call({ item, role, statusKey });
 }
 
+/**
+ * Merender modal detail transaksi agar test membaca teks yang benar-benar tampil.
+ *
+ * @param {object} item Baris transaksi dari API, berisi status invoice dan nomor VA.
+ * @param {string} role Perspektif buyer atau seller yang membuka modal.
+ *
+ * @returns {import('@vue/test-utils').VueWrapper} Wrapper modal yang sudah dirender.
+ */
+function mountDetailModal(item, role) {
+    return mount(TransactionDetailModal, {
+        props: {
+            item,
+            role,
+            backendBaseUrl: 'http://backend.test',
+            symlinkFolder: 'storage',
+        },
+    });
+}
+
 describe('Status transaksi kedaluwarsa', () => {
     const labelTitle = '$name menampilkan Kedaluwarsa untuk buyer dan seller';
     const pendingTitle = '$name tetap menampilkan pending sebagai Selesaikan Pembayaran';
@@ -67,6 +87,65 @@ describe('Status transaksi kedaluwarsa', () => {
         });
 
         expect(showApproveButton).toBe(false);
+    });
+});
+
+describe('Nomor VA di modal detail', () => {
+    // Invoice yang tidak lagi bisa dibayar: kedaluwarsa, menunggu penjual, dan selesai.
+    const unpayableItems = [
+        { name: 'expired', item: expiredItem },
+        {
+            name: 'done menunggu penjual',
+            item: {
+                ...expiredItem,
+                invoice_status: 'done',
+                transaction_status: 'approved_seller',
+            },
+        },
+        {
+            name: 'done selesai',
+            item: { ...expiredItem, invoice_status: 'done', transaction_status: 'done' },
+        },
+    ];
+    const pendingItem = { ...expiredItem, invoice_status: 'pending' };
+    const allStatusItems = [pendingItem, ...unpayableItems.map(({ item }) => item)];
+    const sellerTitle = 'seller tetap tidak melihat nomor VA (invoice $invoice_status)';
+
+    it('invoice pending buyer tetap menampilkan nomor VA dan tombol Copy', () => {
+        const wrapper = mountDetailModal(pendingItem, 'buyer');
+
+        expect(wrapper.text()).toContain(VIRTUAL_ACCOUNT);
+        expect(wrapper.text()).toContain('Copy Virtual Account');
+    });
+
+    it.each(unpayableItems)('invoice $name tidak menampilkan nomor VA untuk buyer', ({ item }) => {
+        const wrapper = mountDetailModal(item, 'buyer');
+
+        expect(wrapper.text()).not.toContain(VIRTUAL_ACCOUNT);
+        expect(wrapper.text()).not.toContain('Copy Virtual Account');
+    });
+
+    it.each(allStatusItems)(sellerTitle, (item) => {
+        const wrapper = mountDetailModal(item, 'seller');
+
+        expect(wrapper.text()).not.toContain(VIRTUAL_ACCOUNT);
+    });
+
+    it('memakai aturan yang sama dengan kartu transaksi', () => {
+        for (const item of allStatusItems) {
+            for (const role of ['buyer', 'seller']) {
+                const modalShowsAccount = TransactionDetailModal.computed.showPaymentAccount.call({
+                    item,
+                    role,
+                });
+                const cardShowsAccount = TransactionCard.computed.showPaymentCard.call({
+                    item,
+                    role,
+                });
+
+                expect(modalShowsAccount).toBe(cardShowsAccount);
+            }
+        }
     });
 });
 
