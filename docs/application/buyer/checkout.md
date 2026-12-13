@@ -183,8 +183,14 @@ The request sends:
 
 On success:
 
-- a success notification is shown;
+- a success notification titled `Pesanan Dibuat` with the message
+  `Silakan bayar lewat Virtual Account sebelum batas waktu.` is shown;
 - the page routes to `buyer_transaction`.
+
+The notification text is defined in the frontend. The backend response still carries
+`message: 'Pembayaran Berhasil'`, but the frontend does not show it: at this point the invoice is `pending`
+and the virtual account is unpaid. Payment is confirmed later through the Xendit webhook or the scheduled
+check.
 
 When the response contains `transaction_invoice_id`, the redirect carries `status=pending_payment` and
 `invoice=<transaction_invoice_id>` as route query. The transaction page consumes that context on load to

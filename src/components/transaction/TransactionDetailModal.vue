@@ -170,7 +170,11 @@
                             </div>
                             <div class="flex flex-col gap-3 text-sm">
                                 <InfoRow v-if="!paymentLogo" label="Metode" :value="item.payment_name" />
-                                <InfoRow v-if="role == 'buyer'" label="Virtual Account" :value="item.payment_account" />
+                                <InfoRow
+                                    v-if="showPaymentAccount"
+                                    label="Virtual Account"
+                                    :value="item.payment_account"
+                                />
                                 <InfoRow label="Expired" :value="item.expired_at" />
                             </div>
 
@@ -401,6 +405,19 @@ export default {
          */
         showPaymentButton() {
             return this.role == 'buyer' && this.item.invoice_status == 'pending' && this.item.payment_account;
+        },
+
+        /**
+         * Menentukan apakah nomor Virtual Account tampil di modal detail.
+         *
+         * Aturannya sama dengan `showPaymentCard` di kartu transaksi: hanya buyer dengan invoice
+         * `pending` yang masih bisa membayar. VA invoice kedaluwarsa ditolak Xendit, dan invoice
+         * `done` sudah dibayar, jadi nomornya disembunyikan agar buyer tidak mencoba membayar.
+         *
+         * @returns {boolean} True apabila buyer masih dapat membayar invoice ini.
+         */
+        showPaymentAccount() {
+            return this.role == 'buyer' && this.item.invoice_status == 'pending';
         },
 
         /**
